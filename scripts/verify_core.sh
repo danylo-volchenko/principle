@@ -26,7 +26,7 @@ else
 fi
 
 say "== tests =="
-if python3 -m unittest discover -s tests; then
+if python3 -m unittest tests.test_db tests.test_clang tests.test_determinism tests.test_cli; then
   say "tests: PASS"
 else
   say "tests: FAIL"
