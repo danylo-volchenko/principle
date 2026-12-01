@@ -216,7 +216,11 @@ class GraphDB:
     def search(self, query: str, kind: str | None = None, limit: int = 20) -> list[Node]:
         assert self.conn is not None
         tokens = re.findall(r"[A-Za-z0-9_]+", query)
-        rows: list[sqlite3.Row] = []
+
+        def keep(node: Node) -> bool:
+            return kind is None or node.kind == kind or node.attrs.get("symbol_kind") == kind
+
+        result: list[Node] = []
         if tokens:
             match = " AND ".join(f'"{tok}"*' for tok in tokens)
             try:
@@ -227,20 +231,21 @@ class GraphDB:
                 ).fetchall()
             except sqlite3.OperationalError:
                 rows = []
-        if not rows:
+            for row in rows:
+                candidate = self._node(row)
+                if keep(candidate):
+                    result.append(candidate)
+        if not result:
             like = f"%{query}%"
             rows = self.conn.execute(
                 "SELECT * FROM nodes WHERE name LIKE ? OR qname LIKE ? "
                 "ORDER BY kind,repo,qname,file,id LIMIT ?",
                 (like, like, limit * 5),
             ).fetchall()
-        result = [self._node(r) for r in rows]
-        if kind:
-            result = [
-                n
-                for n in result
-                if n.kind == kind or n.attrs.get("symbol_kind") == kind
-            ]
+            for row in rows:
+                candidate = self._node(row)
+                if keep(candidate):
+                    result.append(candidate)
         return result[:limit]
 
     def resolve(self, text: str, kinds: Iterable[str] | None = None) -> list[Node]:
@@ -264,14 +269,28 @@ class GraphDB:
         found = [n for n in self.search(text, limit=200) if keep(n)]
         if found:
             return found
-        # substring fallback
+        # Substring fallback: filter each page before the global limit so a
+        # narrow ``kinds`` filter cannot be starved by unrelated rows.
         like = f"%{text}%"
-        rows = self.conn.execute(
-            "SELECT * FROM nodes WHERE name LIKE ? OR qname LIKE ? "
-            "ORDER BY kind,repo,qname,file,id LIMIT 200",
-            (like, like),
-        ).fetchall()
-        return [self._node(r) for r in rows if keep(self._node(r))]
+        page = 200
+        offset = 0
+        collected: list[Node] = []
+        while len(collected) < 200:
+            rows = self.conn.execute(
+                "SELECT * FROM nodes WHERE name LIKE ? OR qname LIKE ? "
+                "ORDER BY kind,repo,qname,file,id LIMIT ? OFFSET ?",
+                (like, like, page, offset),
+            ).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                candidate = self._node(row)
+                if keep(candidate):
+                    collected.append(candidate)
+                    if len(collected) >= 200:
+                        break
+            offset += len(rows)
+        return collected
 
     def edges_from(self, node_id: str, kinds: Iterable[str] | None = None) -> list[Edge]:
         assert self.conn is not None
@@ -379,8 +398,12 @@ class GraphDB:
             canonical = members[0]["id"]
             for row in members[1:]:
                 old = row["id"]
-                self.conn.execute("UPDATE edges SET src=? WHERE src=?", (canonical, old))
-                self.conn.execute("UPDATE edges SET dst=? WHERE dst=?", (canonical, old))
+                # ``UPDATE OR REPLACE`` resolves PRIMARY KEY collisions that
+                # occur when several declarations' edges collapse onto the
+                # same canonical endpoint; the conflicting duplicate is
+                # replaced instead of aborting the merge.
+                self.conn.execute("UPDATE OR REPLACE edges SET src=? WHERE src=?", (canonical, old))
+                self.conn.execute("UPDATE OR REPLACE edges SET dst=? WHERE dst=?", (canonical, old))
                 self.conn.execute("DELETE FROM nodes WHERE id=?", (old,))
                 self.conn.execute("DELETE FROM nodes_fts WHERE id=?", (old,))
                 remapped += 1
@@ -389,5 +412,10 @@ class GraphDB:
         self.conn.execute(
             "DELETE FROM edges WHERE rowid NOT IN "
             "(SELECT MIN(rowid) FROM edges GROUP BY src,dst,kind,file,line,col)"
+        )
+        # Drop any edge left pointing at a removed declaration.
+        self.conn.execute(
+            "DELETE FROM edges WHERE src NOT IN (SELECT id FROM nodes) "
+            "OR dst NOT IN (SELECT id FROM nodes)"
         )
         return remapped

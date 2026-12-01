@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass, field
@@ -15,6 +16,8 @@ from ..discover import RepoInfo, attribute_path
 CXX_EXTS = {".cc", ".cpp", ".cxx", ".c++", ".C"}
 PAIR_FLAGS = {"-o", "-MF", "-MT", "-MQ", "-MJ"}
 DROP_FLAGS = {"-c", "-MD", "-MMD", "-MP", "-M", "-MM", "-fsyntax-only"}
+WRAPPERS = {"ccache", "sccache", "distcc", "icecc"}
+COMPILER_RE = re.compile(r"^(clang\+\+|clang|g\+\+|gcc|cc|c\+\+)(-[0-9][A-Za-z0-9._-]*)?$")
 
 
 @dataclass
@@ -32,6 +35,46 @@ class TranslationUnit:
 
 def _compiler_for(path: str) -> str:
     return "clang++" if Path(path).suffix.lower() in CXX_EXTS or Path(path).suffix == ".C" else "clang"
+
+
+def _is_compiler(token: str) -> bool:
+    return bool(COMPILER_RE.match(Path(token).name))
+
+
+def resolve_compiler_args(args: list[str], source: str) -> list[str]:
+    """Return ``args`` with wrappers removed and the real compiler first.
+
+    Handles ``ccache``/``sccache``/``distcc``/``icecc`` and ``env VAR=value``
+    prefixes. If no known compiler token is found, falls back to the compiler
+    implied by the source extension and keeps every remaining argument.
+    """
+
+    if not args:
+        return [_compiler_for(source)]
+    tokens = list(args)
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        base = Path(token).name
+        if base in WRAPPERS:
+            index += 1
+            continue
+        if base == "env":
+            index += 1
+            while index < len(tokens):
+                candidate = tokens[index]
+                if candidate.startswith("-"):
+                    index += 1
+                    continue
+                if "=" in candidate:
+                    index += 1
+                    continue
+                break
+            continue
+        break
+    if index < len(tokens) and _is_compiler(tokens[index]):
+        return [tokens[index], *tokens[index + 1 :]]
+    return [_compiler_for(source), *tokens[1:]]
 
 
 def strip_output_args(args: list[str]) -> list[str]:
@@ -77,8 +120,7 @@ def normalize_entry(entry: dict, directory: str) -> dict | None:
             return None
         args = shlex.split(command)
     args = list(args)
-    if args:
-        args[0] = _compiler_for(str(file_path))
+    args = resolve_compiler_args(args, str(file_path))
     return {
         "directory": str(Path(directory).resolve()),
         "file": str(file_path),

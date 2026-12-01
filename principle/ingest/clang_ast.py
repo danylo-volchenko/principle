@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,6 +91,7 @@ class _UnitResult:
     nodes: dict[str, Node] = field(default_factory=dict)
     edges: dict[tuple, Edge] = field(default_factory=dict)
     files: dict[str, tuple[str, str, str, bool]] = field(default_factory=dict)  # id -> (repo, rel, abs, gen)
+    layouts: dict[str, dict] = field(default_factory=dict)
     ok: bool = True
     error: str | None = None
 
@@ -121,6 +123,29 @@ class _Parser:
             return None
         repo, rel = attributed
         return repo, rel, repo.is_generated(rel)
+
+    def _display_path(self, path: str | None) -> str | None:
+        """Return a repo-relative (or otherwise non-absolute) display path."""
+
+        if not path:
+            return None
+        resolved = self._resolve(path)
+        if resolved is not None:
+            return resolved[1]
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            return candidate.as_posix()
+        try:
+            return candidate.resolve().relative_to(Path(self.unit.directory).resolve()).as_posix()
+        except ValueError:
+            return candidate.name
+
+    def _sanitize_spelling(self, spelling: dict | None) -> dict | None:
+        if not spelling:
+            return spelling
+        cleaned = dict(spelling)
+        cleaned["file"] = self._display_path(spelling.get("file"))
+        return cleaned
 
     def _line_for(self, path: str | None, offset: int | None) -> int | None:
         if not path or offset is None:
@@ -207,7 +232,7 @@ class _Parser:
             if key in clang_node:
                 attrs[key] = clang_node[key]
         if spelling:
-            attrs["spelling_loc"] = spelling
+            attrs["spelling_loc"] = self._sanitize_spelling(spelling)
         lang = LANG_BY_EXT.get(Path(rel).suffix.lower(), "unknown")
         node = make_symbol(
             repo.name,
@@ -288,10 +313,13 @@ class _Parser:
     def walk(self, node: Any, ctx: dict) -> None:
         if not isinstance(node, dict):
             return
+        kind = node.get("kind", "")
+        # Consume the location before the implicit check: clang omits fields
+        # when they repeat the previously emitted location, so skipping this
+        # for implicit nodes would leave the running file stale.
+        file, line, col, spelling = self._node_position(node)
         if node.get("isImplicit") is True:
             return
-        kind = node.get("kind", "")
-        file, line, col, spelling = self._node_position(node)
         cur_ctx = dict(ctx)
         if file:
             cur_ctx["file"] = file
@@ -608,29 +636,43 @@ class _Parser:
 
 def _run_ast(unit: TranslationUnit, log_dir: Path) -> tuple[dict | None, str]:
     argv = unit.clang_argv("-fsyntax-only", "-Xclang", "-ast-dump=json", "-Wno-everything")
+    handle_fd, temp_name = tempfile.mkstemp(prefix="principle-ast-", suffix=".json")
     try:
-        proc = subprocess.run(
-            argv,
-            cwd=unit.directory,
-            capture_output=True,
-            timeout=AST_TIMEOUT,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, str(exc)
-    if len(proc.stdout) > AST_STDOUT_CAP:
-        return None, "stdout cap exceeded"
-    if proc.returncode != 0 and not proc.stdout:
-        _write_log(log_dir, unit, proc.stderr)
-        return None, f"clang exited {proc.returncode}"
-    try:
-        data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError as exc:
-        _write_log(log_dir, unit, proc.stderr)
-        return None, f"bad json: {exc}"
-    if proc.returncode != 0:
-        _write_log(log_dir, unit, proc.stderr)
-    return data, ""
+        with os.fdopen(handle_fd, "wb") as handle:
+            try:
+                proc = subprocess.run(
+                    argv,
+                    cwd=unit.directory,
+                    stdout=handle,
+                    stderr=subprocess.PIPE,
+                    timeout=AST_TIMEOUT,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return None, str(exc)
+        size = os.path.getsize(temp_name)
+        if size > AST_STDOUT_CAP:
+            return None, "stdout cap exceeded"
+        if size == 0:
+            if proc.returncode != 0:
+                _write_log(log_dir, unit, proc.stderr)
+                return None, f"clang exited {proc.returncode}"
+            return None, "empty ast output"
+        with open(temp_name, "rb") as reader:
+            raw = reader.read(AST_STDOUT_CAP + 1)
+        try:
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as exc:
+            _write_log(log_dir, unit, proc.stderr)
+            return None, f"bad json: {exc}"
+        if proc.returncode != 0:
+            _write_log(log_dir, unit, proc.stderr)
+        return data, ""
+    finally:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
 
 
 def _write_log(log_dir: Path, unit: TranslationUnit, stderr: bytes) -> None:
@@ -642,15 +684,79 @@ def _write_log(log_dir: Path, unit: TranslationUnit, stderr: bytes) -> None:
         pass
 
 
-def _process_unit(unit: TranslationUnit, repos: list[RepoInfo], log_dir: Path) -> _UnitResult:
+def _process_unit(
+    unit: TranslationUnit, repos: list[RepoInfo], log_dir: Path, abi: bool = False
+) -> _UnitResult:
     data, error = _run_ast(unit, log_dir)
     if data is None:
         return _UnitResult(path=unit.path, ok=False, error=error)
     parser = _Parser(unit, repos)
     try:
-        return parser.parse(data)
+        result = parser.parse(data)
     except RecursionError as exc:  # pragma: no cover - defensive
         return _UnitResult(path=unit.path, ok=False, error=f"recursion: {exc}")
+    if abi:
+        try:
+            from .abi import record_layouts
+
+            result.layouts = record_layouts(unit)
+        except Exception:  # pragma: no cover - layout dump is best-effort
+            result.layouts = {}
+    return result
+
+
+def _attach_abi(nodes: dict[str, Node], layouts: dict[str, dict]) -> int:
+    """Attach ``attrs["abi"]`` to record symbols matched within one TU."""
+
+    if not layouts:
+        return 0
+    by_suffix: dict[str, list[Node]] = {}
+    by_name: dict[str, list[Node]] = {}
+    for node in nodes.values():
+        if node.attrs.get("symbol_kind") not in {"class", "struct", "union", "template_class"}:
+            continue
+        suffix = node.qname.split(":", 1)[1] if ":" in node.qname else node.qname
+        by_suffix.setdefault(suffix, []).append(node)
+        by_name.setdefault(node.name, []).append(node)
+
+    attached = 0
+    for key in sorted(layouts):
+        layout = layouts[key]
+        candidates = by_suffix.get(layout["name"])
+        target: Node | None = None
+        if candidates:
+            target = sorted(candidates, key=lambda n: (n.file or "", n.id))[0]
+        else:
+            matches = by_name.get(layout["base"], [])
+            if len(matches) == 1:
+                target = matches[0]
+        if target is None:
+            continue
+        target.attrs["abi"] = {
+            "sizeof": layout["sizeof"],
+            "dsize": layout["dsize"],
+            "align": layout["align"],
+            "nvsize": layout["nvsize"],
+            "nvalign": layout["nvalign"],
+            "fields": layout["fields"],
+            "fingerprint": layout["fingerprint"],
+            "source_file": target.file,
+        }
+        attached += 1
+    return attached
+
+
+def _merge_node(nodes: dict[str, Node], node: Node) -> None:
+    """Merge a node, preferring a definition over a declaration."""
+
+    existing = nodes.get(node.id)
+    if existing is None:
+        nodes[node.id] = node
+        return
+    existing_def = bool(existing.attrs.get("is_definition"))
+    incoming_def = bool(node.attrs.get("is_definition"))
+    if incoming_def and not existing_def:
+        nodes[node.id] = node
 
 
 def ingest_ast(
@@ -659,6 +765,7 @@ def ingest_ast(
     repos: list[RepoInfo],
     log_dir: str | Path,
     jobs: int = 0,
+    abi: bool = False,
 ) -> dict[str, int]:
     """Run clang over every TU, then merge results deterministically."""
 
@@ -670,23 +777,26 @@ def ingest_ast(
     results: list[_UnitResult] = []
     if jobs == 1:
         for unit in units:
-            results.append(_process_unit(unit, repos, log_path))
+            results.append(_process_unit(unit, repos, log_path, abi=abi))
     else:
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            futures = [pool.submit(_process_unit, unit, repos, log_path) for unit in units]
+            futures = [pool.submit(_process_unit, unit, repos, log_path, abi) for unit in units]
             for future in futures:
                 results.append(future.result())
 
     nodes: dict[str, Node] = {}
     edges: dict[tuple, Edge] = {}
     files: dict[str, tuple[str, str, str, bool]] = {}
-    ok = failed = 0
+    ok = failed = abi_attached = 0
     for result in sorted(results, key=lambda r: r.path):
         if result.ok:
             ok += 1
         else:
             failed += 1
-        nodes.update(result.nodes)
+        if abi:
+            abi_attached += _attach_abi(result.nodes, result.layouts)
+        for node_id in sorted(result.nodes):
+            _merge_node(nodes, result.nodes[node_id])
         edges.update(result.edges)
         files.update(result.files)
 
@@ -709,7 +819,14 @@ def ingest_ast(
         db.upsert_edge(edges[key])
     db.commit()
 
-    return {"tus": len(units), "tus_ok": ok, "tus_failed": failed, "symbols": len(nodes), "edges": len(edges)}
+    return {
+        "tus": len(units),
+        "tus_ok": ok,
+        "tus_failed": failed,
+        "symbols": len(nodes),
+        "edges": len(edges),
+        "abi_records": abi_attached,
+    }
 
 
 def clang_version() -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,24 @@ LANG_BY_EXT = {
     ".inc": "header",
 }
 SKIP_DIRS = {".git", ".principle", "__pycache__"}
+GENERATED_DIRS = {"build", ".principle", "out", ".cache"}
 MAX_FILE_BYTES = 8 * 1024 * 1024
+
+
+def is_generated_dir(name: str) -> bool:
+    """Return True for exact build-output directory names.
+
+    Matches ``build``, ``build-*``, ``build_*``, ``cmake-build-*``,
+    ``.principle``, ``out`` and ``.cache``. It deliberately does not match
+    source directories such as ``buildtools``.
+    """
+
+    return (
+        name in GENERATED_DIRS
+        or name.startswith("build-")
+        or name.startswith("build_")
+        or name.startswith("cmake-build-")
+    )
 
 
 @dataclass
@@ -51,7 +69,7 @@ class RepoInfo:
 
     def is_generated(self, relpath: str) -> bool:
         parts = relpath.split("/")
-        return any(p == ".principle" or p.startswith("build") for p in parts[:-1])
+        return any(is_generated_dir(part) for part in parts[:-1])
 
 
 def _vcs_info(path: Path) -> tuple[str, str | None]:
@@ -89,6 +107,56 @@ def _make_repo(path: Path, workspace: Path | None) -> RepoInfo:
     return RepoInfo(name=name, path=path.resolve(), vcs=vcs, commit=commit, markers=_markers(path))
 
 
+def _sanitize_name(text: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")
+    return cleaned or "repo"
+
+
+def _derived_repo_name(repo: "RepoInfo", common_root: Path) -> str:
+    try:
+        rel = repo.path.relative_to(common_root)
+        parts = [part for part in rel.parts if part not in ("", ".")]
+    except ValueError:
+        parts = []
+    if parts:
+        return _sanitize_name("_".join(parts))
+    parent = repo.path.parent.name or "repo"
+    return _sanitize_name(f"{parent}_{repo.name}")
+
+
+def _unique_repo_names(repos: list["RepoInfo"], workspace: Path | None) -> None:
+    """Give colliding repo basenames deterministic workspace-relative names."""
+
+    if not repos:
+        return
+    by_name: dict[str, list[RepoInfo]] = {}
+    for repo in repos:
+        by_name.setdefault(repo.name, []).append(repo)
+
+    desired: dict[str, str] = {str(repo.path): repo.name for repo in repos}
+    for name in sorted(by_name):
+        group = by_name[name]
+        if len(group) < 2:
+            continue
+        if workspace is not None:
+            common_root = workspace
+        else:
+            common_root = Path(os.path.commonpath([str(repo.path) for repo in group]))
+        for repo in sorted(group, key=lambda item: str(item.path)):
+            desired[str(repo.path)] = _derived_repo_name(repo, common_root)
+
+    used: dict[str, str] = {}
+    for repo in sorted(repos, key=lambda item: str(item.path)):
+        candidate = desired[str(repo.path)]
+        final = candidate
+        counter = 2
+        while final in used and used[final] != str(repo.path):
+            final = f"{candidate}_{counter}"
+            counter += 1
+        used[final] = str(repo.path)
+        repo.name = final
+
+
 def discover_repos(
     explicit: list[str] | None = None,
     workspace: str | Path | None = None,
@@ -114,9 +182,7 @@ def discover_repos(
             root_path = Path(root)
             depth = len(root_path.parts) - base_depth
             dirs[:] = sorted(
-                d
-                for d in dirs
-                if d not in SKIP_DIRS and d != "build" and not d.startswith("build_")
+                d for d in dirs if d not in SKIP_DIRS and not is_generated_dir(d)
             )
             if depth > max_depth:
                 dirs[:] = []
@@ -125,7 +191,9 @@ def discover_repos(
                 repo = _make_repo(root_path, ws_path)
                 repos.setdefault(str(repo.path), repo)
 
-    ordered = [repos[key] for key in sorted(repos)]
+    repo_list = list(repos.values())
+    _unique_repo_names(repo_list, ws_path)
+    ordered = sorted(repo_list, key=lambda repo: str(repo.path))
     return ordered, ws_path
 
 
@@ -203,9 +271,7 @@ def seed_graph(db: GraphDB, repos: list[RepoInfo], workspace: Path | None = None
 
         for root, dirs, files in os.walk(repo.path):
             dirs[:] = sorted(
-                d
-                for d in dirs
-                if d not in SKIP_DIRS and d != "build" and not d.startswith("build_")
+                d for d in dirs if d not in SKIP_DIRS and not is_generated_dir(d)
             )
             for filename in sorted(files):
                 abspath = Path(root) / filename

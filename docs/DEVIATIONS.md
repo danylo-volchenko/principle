@@ -30,3 +30,24 @@ Iterations 1-2 (graph core, CMake discovery, Clang AST, includes, CLI subset).
    repo root so repo attribution (not the app build root) owns generated.cpp/h.
    `--abi`, OpenWrt, Bazel, Bitbake, MCP, LSP and HTTP are intentionally out of
    scope for this task.
+
+## Iteration 4 (queries, impact, context pack, ABI snapshot/diff, token benchmark)
+
+1. **Context/bench repo-root resolution.** File nodes store only
+   repository-relative paths, so `QueryEngine` resolves a repo root from the
+   repo node's `path` attribute against the current directory and the database
+   directory, or from an explicit `roots` mapping passed by tests. Artifacts
+   still contain no absolute paths.
+2. **ABI variant fixture shape.** `tests/fixtures/abi_v1` and `abi_v2` each
+   wrap the minimal CMake project in a repo directory named `abi`, so both
+   ingests produce the same qname `abi:Config` and can be diffed directly.
+3. **ABI layout parsing.** Top-level fields are recognised by their exact
+   three-space dump indent; nested/anonymous records are emitted as their own
+   layouts. Bitfield byte offsets are kept (with the raw `bits` span), template
+   spellings such as `Box<int>` match symbols by their base name inside one TU.
+4. **Removed records are breaking.** The SPEC lists size/align/field rules;
+   `abi diff` additionally reports a removed record under `breaking` and in the
+   `removed` list, and a record addition under `compatible` and `added`.
+5. **Duplicate layout keys.** Within one translation unit, a repeated record
+   name is keyed with a deterministic `#N` suffix so every layout is retained;
+   matching to symbols still uses the original short/qname suffix.

@@ -52,7 +52,13 @@ fi
 
 HASH_A="$(python3 -c "import json,sys; print(json.load(open('$TMP/a.json'))['graph_hash'])")"
 HASH_B="$(python3 -c "import json,sys; print(json.load(open('$TMP/b.json'))['graph_hash'])")"
-if [ "$HASH_A" = "$HASH_B" ]; then
+if [ -z "$HASH_A" ] || [ -z "$HASH_B" ]; then
+  say "determinism: FAIL (missing graph hash)"
+  FAIL=1
+elif [ "${#HASH_A}" -ne 64 ] || [ "${#HASH_B}" -ne 64 ]; then
+  say "determinism: FAIL (invalid hash length)"
+  FAIL=1
+elif [ "$HASH_A" = "$HASH_B" ]; then
   say "determinism: PASS ($HASH_A)"
 else
   say "determinism: FAIL ($HASH_A != $HASH_B)"

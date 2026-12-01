@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import unittest
 
+from principle.ingest.clang_ast import _merge_node
+from principle.model import make_symbol
 from tests.support import FIXTURE, FixtureIngestCase
 
 
@@ -64,8 +66,23 @@ class ClangIngestTest(FixtureIngestCase):
             spelling = node.attrs.get("spelling_loc")
             self.assertIsNotNone(spelling)
             self.assertEqual(spelling.get("line"), 4)
+            self.assertFalse(str(spelling.get("file") or "").startswith("/"))
         finally:
             db.close()
+
+    def test_merge_prefers_definition(self) -> None:
+        attrs = {"symbol_kind": "function", "linkage": "external"}
+        declaration = make_symbol(
+            "core", "core:::f", "f", "src/f.cpp", attrs={**attrs, "is_definition": False}
+        )
+        definition = make_symbol(
+            "core", "core:::f", "f", "src/f.cpp", attrs={**attrs, "is_definition": True}
+        )
+        nodes = {declaration.id: declaration}
+        _merge_node(nodes, definition)
+        self.assertTrue(nodes[declaration.id].attrs["is_definition"])
+        _merge_node(nodes, declaration)
+        self.assertTrue(nodes[declaration.id].attrs["is_definition"])
 
     def test_include_edges(self) -> None:
         db = self.open_db()

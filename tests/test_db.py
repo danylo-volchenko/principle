@@ -76,6 +76,45 @@ class DBTest(unittest.TestCase):
         dumped = [line.split('"id":"')[1].split('"')[0] for line in self.db.norm_dump().splitlines()]
         self.assertEqual(dumped, sorted(ids))
 
+    def test_merge_edges_pk_collision(self) -> None:
+        qname = "core:::f"
+        declaration = make_symbol(
+            "core", qname, "f", "include/f.h", attrs={"linkage": "external", "is_definition": False}
+        )
+        definition = make_symbol(
+            "core", qname, "f", "src/f.cpp", attrs={"linkage": "external", "is_definition": True}
+        )
+        caller = make_symbol(
+            "core",
+            "core:::caller",
+            "caller",
+            "src/caller.cpp",
+            attrs={"linkage": "external", "is_definition": True},
+        )
+        for node in (declaration, definition, caller):
+            self.db.upsert_node(node)
+        for target in (declaration, definition):
+            self.db.upsert_edge(
+                make_edge(
+                    caller.id,
+                    target.id,
+                    "CALLS",
+                    repo="core",
+                    file="src/caller.cpp",
+                    line=3,
+                    col=5,
+                )
+            )
+        self.db.commit()
+
+        remapped = self.db.merge_symbols_by_qname()
+        self.assertGreaterEqual(remapped, 1)
+        self.assertIsNone(self.db.get_node(declaration.id))
+        edges = self.db.edges_from(caller.id, ["CALLS"])
+        self.assertEqual(len(edges), 1)
+        self.assertEqual(edges[0].dst, definition.id)
+        self.assertEqual(self.db.graph_hash(), self.db.graph_hash())
+
 
 if __name__ == "__main__":
     unittest.main()
