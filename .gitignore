@@ -1,0 +1,10 @@
+.principle/
+build/
+__pycache__/
+*.pyc
+*.pyo
+sources/
+workbench/
+tests/fixtures/**/build/
+tests/fixtures/**/build_*/
+tests/fixtures/**/.principle/
