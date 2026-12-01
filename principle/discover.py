@@ -217,12 +217,11 @@ def attribute_path(repos: list[RepoInfo], path: str | Path) -> tuple[RepoInfo, s
 def repo_attr_path(repo: RepoInfo, workspace: Path | None) -> str:
     """Repo path attribute, relative to the workspace when possible."""
 
-    if workspace is not None:
-        try:
-            return repo.path.relative_to(workspace).as_posix()
-        except ValueError:
-            pass
-    return repo.name
+    base = Path(workspace).resolve() if workspace is not None else Path.cwd().resolve()
+    try:
+        return Path(os.path.relpath(repo.path, base)).as_posix()
+    except ValueError:
+        return repo.name
 
 
 def sha256_file(path: Path) -> str:

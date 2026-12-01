@@ -18,7 +18,11 @@ from .cmake import TranslationUnit, strip_output_args
 LAYOUT_TIMEOUT = 90
 BLOCK_MARKER = "*** Dumping AST Record Layout"
 SUMMARY_RE = re.compile(
-    r"\[sizeof=(\d+),\s*dsize=(\d+),\s*align=(\d+),\s*(?:\|\s*)?nvsize=(\d+),\s*nvalign=(\d+)\]"
+    r"\[sizeof=(\d+)"
+    r"(?:,\s*dsize=(\d+))?"
+    r"(?:,\s*align=(\d+))?"
+    r"(?:,\s*(?:\|\s*)?nvsize=(\d+))?"
+    r"(?:,\s*nvalign=(\d+))?\]"
 )
 TAGS = ("struct", "class", "union")
 
@@ -98,7 +102,14 @@ def _parse(text: str) -> list[dict[str, Any]]:
         match = SUMMARY_RE.search(chunk)
         if match is None:
             continue
-        sizeof, dsize, align, nvsize, nvalign = (int(value) for value in match.groups())
+        sizeof, dsize, align, nvsize, nvalign = (
+            int(value) if value is not None else None for value in match.groups()
+        )
+        sizeof = int(sizeof)
+        dsize = int(dsize) if dsize is not None else sizeof
+        align = int(align) if align is not None else 1
+        nvsize = int(nvsize) if nvsize is not None else sizeof
+        nvalign = int(nvalign) if nvalign is not None else align
         short = name.split("::")[-1]
         layout: dict[str, Any] = {
             "name": name,
@@ -129,8 +140,10 @@ def _key(layouts: dict[str, dict[str, Any]], name: str) -> str:
 def record_layouts(tu: TranslationUnit) -> dict[str, dict[str, Any]]:
     """Return ``{qname_suffix: layout}`` for every record in the TU."""
 
+    base = tu.clang_argv()
     argv = [
-        *strip_output_args(list(tu.args)),
+        base[0],
+        *strip_output_args(base[1:]),
         "-fsyntax-only",
         "-Xclang",
         "-fdump-record-layouts-complete",

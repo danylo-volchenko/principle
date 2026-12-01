@@ -24,7 +24,7 @@ from ..model import Edge, Node, make_edge, make_symbol, stable_id
 from .cmake import TranslationUnit
 
 AST_TIMEOUT = 90
-AST_STDOUT_CAP = 64 * 1024 * 1024
+AST_STDOUT_CAP = 256 * 1024 * 1024
 MAX_JOBS = 4
 
 FUNCTION_KINDS = {

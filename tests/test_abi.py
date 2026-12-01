@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from principle.abi import diff, snapshot
+from principle.ingest.abi import _parse
 from principle.cli import main
 from principle.db import GraphDB
 from tests.support import ROOT, has_toolchain
@@ -185,6 +186,26 @@ class ABITest(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["breaking"])
             self.assertIn("sizeof", {item["change"] for item in payload["breaking"]})
+
+
+class LayoutParserTest(unittest.TestCase):
+    def test_c_style_summary_without_nv_fields(self) -> None:
+        text = (
+            "*** Dumping AST Record Layout\n"
+            "         0 | struct cJSON\n"
+            "         0 |   struct cJSON * next\n"
+            "         8 |   int type\n"
+            "           | [sizeof=64, align=8]\n"
+        )
+        layouts = _parse(text)
+        self.assertEqual(len(layouts), 1)
+        layout = layouts[0]
+        self.assertEqual(layout["name"], "cJSON")
+        self.assertEqual(layout["sizeof"], 64)
+        self.assertEqual(layout["dsize"], 64)
+        self.assertEqual(layout["align"], 8)
+        self.assertEqual(layout["nvalign"], 8)
+        self.assertEqual(layout["fields"][0]["offset"], 0)
 
 
 if __name__ == "__main__":

@@ -6,10 +6,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from principle.ingest.cmake import normalize_entry, resolve_compiler_args
+from principle.ingest.cmake import TranslationUnit, normalize_entry, resolve_compiler_args
 
 
 class CompilerWrapperTest(unittest.TestCase):
+    def test_gcc_compile_db_is_driven_by_clang_for_ast(self) -> None:
+        c = TranslationUnit("src/a.c", "/tmp", ["/usr/sbin/cc", "-O2", "-c", "src/a.c"])
+        cxx = TranslationUnit("src/a.cpp", "/tmp", ["/usr/sbin/c++", "-std=gnu++17", "-c", "src/a.cpp"])
+        self.assertEqual(c.clang_argv("-fsyntax-only")[0], "clang")
+        self.assertEqual(cxx.clang_argv("-fsyntax-only")[0], "clang++")
+        self.assertIn("-std=gnu++17", cxx.clang_argv("-fsyntax-only"))
     def test_ccache_prefix(self) -> None:
         args = resolve_compiler_args(["ccache", "clang++", "-c", "a.cpp"], "a.cpp")
         self.assertEqual(args, ["clang++", "-c", "a.cpp"])

@@ -30,7 +30,14 @@ class TranslationUnit:
     repo: str = ""
 
     def clang_argv(self, *extra: str) -> list[str]:
-        return [*self.args, *extra]
+        """Use the clang driver even when the compile DB came from GCC.
+
+        Clang can parse GCC-compatible C/C++, but only the clang driver accepts
+        ``-Xclang``/``-ast-dump``. Keep all original flags after the driver.
+        """
+
+        driver = _compiler_for(self.path)
+        return [driver, *self.args[1:], *extra]
 
 
 def _compiler_for(path: str) -> str:
