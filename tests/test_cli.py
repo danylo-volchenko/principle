@@ -56,6 +56,38 @@ class CLITest(unittest.TestCase):
             self.assertGreater(payload["symbols"], 0)
             self.assertEqual(len(payload["graph_hash"]), 64)
 
+    def test_init_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "empty.db")
+            proc = run_cli("--db", db, "--json", "init", "--workspace", tmp)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["schema_version"], "1")
+            self.assertTrue(Path(db).is_file())
+
+    def test_init_refuses_to_rewrite_nonempty_graph(self) -> None:
+        proc = run_cli("--db", self.db, "init", "--workspace", "/tmp")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--force", proc.stderr)
+        proc = run_cli("--db", self.db, "init", "--workspace", "/tmp", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_graph_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "graph.html"
+            proc = run_cli("--db", self.db, "graph", "--html", "--out", str(out), "--limit", "10")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            page = out.read_text(encoding="utf-8")
+            self.assertIn("PRINCIPLE", page)
+            self.assertIn("window.__PRINCIPLE_DATA__", page)
+            self.assertIn("core", page)
+            self.assertNotIn("cdn.", page)
+
+    def test_graph_requires_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = run_cli("--db", self.db, "graph", "--out", str(Path(tmp) / "g.html"))
+            self.assertEqual(proc.returncode, 2)
+
     def test_status_json(self) -> None:
         proc = run_cli("--db", self.db, "--json", "status")
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -91,7 +123,7 @@ class CLITest(unittest.TestCase):
         proc = run_cli("--db", self.db, "--json", "callers", "core_add")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(proc.stdout)
-        self.assertTrue(any(row["node"] and row["node"]["qname"] == "app:::main" for row in payload))
+        self.assertTrue(any(row["node"] and row["node"]["qname"] == "app:main" for row in payload))
 
     def test_fixture_has_three_repos(self) -> None:
         self.assertEqual([p.name for p in REPOS], ["core", "gen", "app"])

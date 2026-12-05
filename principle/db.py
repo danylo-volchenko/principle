@@ -51,14 +51,17 @@ CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst,kind);
 class GraphDB:
     """Thin deterministic wrapper around a graph SQLite database."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, check_same_thread: bool = True) -> None:
         self.path = Path(path)
         self.conn: sqlite3.Connection | None = None
+        self._check_same_thread = check_same_thread
 
     # -- lifecycle ---------------------------------------------------------
     def connect(self) -> "GraphDB":
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.path))
+        self.conn = sqlite3.connect(
+            str(self.path), check_same_thread=self._check_same_thread
+        )
         self.conn.row_factory = sqlite3.Row
         return self
 

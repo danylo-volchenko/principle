@@ -35,7 +35,9 @@ deps, path, context, bench, abi snapshot|diff, graph, mcp, lsp, serve.
 MCP tools: search_symbols, get_definition, find_references, impact_analysis,
 package_dependencies, context_pack, abi_diff, graph_stats.
 LSP: definition, references, hover, workspace/symbol (UTF-16 positions).
-HTTP: read-only localhost viewer with deterministic SVG graph.
+HTTP: read-only localhost viewer with three tabs — vis-network graph (pan/zoom/
+drag, repo/kind clustering), d3 collapsible repo→dir→file→symbol tree, and
+mermaid call-flow; all libs vendored offline.
 
 ## Iterations
 0. Skeleton, bootstrap, shallow clones (OpenWrt, cJSON, libuv), manifests.
@@ -49,6 +51,27 @@ HTTP: read-only localhost viewer with deterministic SVG graph.
 Each iteration: lab-code implements -> lab-verify runs tests/smoke/diff review
 -> cavecrew-reviewer checks critical files -> fixes -> docs/REVIEWS.md entry.
 Iteration is done only with command output as evidence.
+
+## Status
+
+- **0–5: complete.** 121/121 tests; real OpenWrt and workbench ingests
+  verified; ABI and benchmark evidence in `docs/REVIEWS.md`; MCP/LSP/HTTP
+  conformance tests pass.
+- **6: docs/demo/verify.** README, bootstrap/demo/verify/real_smoke scripts,
+  architecture/limitations/deviations/review docs, and the exported viewer
+  screenshot are written; full `scripts/verify.sh` passes.
+
+Real-run numbers on the author's machine (clang 23.1.5):
+
+```
+OpenWrt:   2,200+ packages, 3,355 DEPENDS_ON edges, 24 unresolved, ~2 s
+Workbench: 41/41 TUs, 2,211 symbols, 2,695 nodes, 6,371 edges, 2,212 ABI records
+ABI:       app:DemoConfig sizeof=24 align=8
+Cross-repo: def cJSON_CreateObject -> cjson:cJSON_CreateObject
+            refs demo_describe -> app:main
+Benchmark: uv_tcp_connect 615 vs 6,450 tokens (90.47%)
+```
+
 
 ## Acceptance
 1. Cross-repo `app -> core` CALLS edge; `def` resolves into core header/source.
@@ -65,7 +88,7 @@ Iteration is done only with command output as evidence.
 - Bazel/Bitbake absent/out of scope -> removed from PoC, documented.
 - OpenWrt has no compile DB -> no AST claim for OpenWrt.
 - CMake configure runs project code -> consume-only default; `--allow-configure` opt-in.
-- AST JSON memory -> per-TU cap 64 MB, timeout 90 s, jobs <= 4.
+- AST JSON memory -> per-TU cap 256 MB, timeout 90 s, jobs <= 4.
 - LSP columns UTF-16 vs clang bytes -> explicit conversion + non-ASCII test.
 - Duplicate static symbols -> linkage-aware qname (`file#name`).
 - Snapshots machine-dependent -> relative paths, normalized hashing.
@@ -73,13 +96,20 @@ Iteration is done only with command output as evidence.
 - GPL clones -> outside repo, gitignored; fixtures authored fresh.
 - Determinism -> sorted output, no timestamps in artifacts.
 
-## Run (target)
-```
+## Run
+
+```bash
 cd ~/dev/poly/principle
-./scripts/bootstrap.sh
-./scripts/demo.sh
-./scripts/verify.sh
-principle serve --http
-principle mcp
-principle lsp
+./scripts/bootstrap.sh          # tools, clones, workbench, tests
+./scripts/demo.sh               # fixture queries, ABI snapshot
+./scripts/demo.sh --real        # real multi-repo ingest and cross-repo queries
+./scripts/verify.sh             # tests + determinism + real smoke
+
+# servers
+python3 -m principle --db /tmp/poly.db mcp
+python3 -m principle --db /tmp/poly.db lsp
+python3 -m principle --db /tmp/poly.db serve --port 8765
+python3 -m principle --db /tmp/poly.db graph --html --out graph.html
 ```
+
+See `README.md` for client configuration.

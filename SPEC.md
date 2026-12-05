@@ -101,7 +101,7 @@ Rules:
 Node kinds / qnames:
 - repo: `repo:<name>`; name=repo dir name, attrs `{path, vcs, commit}`.
 - file: `name=<relpath>`, `qname=<repo>:<relpath>`, attrs `{generated:bool, lang, sha256}`.
-- symbol: qname `<repo>:<scope>::<name>`, e.g. `core:Config`, `core:::core_add`.
+- symbol: qname `<repo>:<name>` at global scope, `<repo>:<scope>::<name>` when scoped, e.g. `core:Config`, `core:core_add`.
   Internal linkage: append `#<relpath>`. attrs include signature, kind_detail,
   linkage, is_definition, includes `abi` when computed.
 - package: qname `openwrt:package:<name>`.
@@ -287,7 +287,8 @@ Exit 1 on unresolved symbol, 2 on usage error.
 - `/api/stats`, `/api/search?q=`, `/api/symbol/<id>`,
   `/api/impact/<id>?depth=`, `/api/deps?name=`, `/api/graph?limit=`.
 - `/` single HTML page, inline CSS/JS, no CDN: search, repo/kind filters,
-  deterministic radial SVG graph, click node -> details, impact highlight.
+  Three-tab viewer: vis-network graph (pan/zoom/drag, repo/kind clustering),
+  d3 collapsible hierarchy tree, mermaid call-flow; libs vendored offline.
 - Escape all HTML. Reject `..` paths. Response size cap.
 
 ## 9. Tests (stdlib unittest)

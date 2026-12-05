@@ -159,6 +159,39 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- lifecycle ------------------------------------------------------------
+def cmd_init(args: argparse.Namespace) -> int:
+    db = GraphDB(args.db).open()
+    try:
+        stats = db.stats()
+        if stats["nodes"] and not getattr(args, "force", False):
+            print(
+                f"{args.db} already contains {stats['nodes']} nodes; "
+                "refusing to change its workspace (pass --force)",
+                file=sys.stderr,
+            )
+            return 2
+        db.set_meta("schema_version", SCHEMA_VERSION)
+        db.set_meta("created_by", f"principle {__version__}")
+        db.set_meta("workspace", _path_label(Path(args.workspace or ".")))
+        db.conn.commit()
+        stats = db.stats()
+    finally:
+        db.close()
+    payload = {
+        "db": args.db,
+        "workspace": _path_label(Path(args.workspace or ".")),
+        "schema_version": SCHEMA_VERSION,
+        "nodes": stats["nodes"],
+        "edges": stats["edges"],
+    }
+    if args.json:
+        print(canonical_json(payload))
+    elif not args.quiet:
+        print(f"initialized {args.db} (workspace {payload['workspace']})")
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     if not Path(args.db).is_file():
         print(f"no database at {args.db}", file=sys.stderr)
@@ -183,6 +216,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         "created_by": db.get_meta("created_by"),
         "workspace": db.get_meta("workspace"),
         "repos": db.get_meta_json("repos", {}),
+        "ingest_stats": db.get_meta_json("ingest_stats", {}),
+        "openwrt": db.get_meta_json("openwrt.stats", {}),
     }
     db.close()
     payload = {"stats": stats, "meta": meta}
@@ -382,6 +417,27 @@ def cmd_path(args: argparse.Namespace) -> int:
     return 0 if payload["found"] else 1
 
 
+def cmd_graph(args: argparse.Namespace) -> int:
+    if not args.html:
+        print("graph requires --html", file=sys.stderr)
+        return 2
+    db, engine = _open_engine(args)
+    try:
+        from .http_server import export_html
+
+        page = export_html(engine, limit=max(1, min(2000, args.limit)))
+    finally:
+        db.close()
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page, encoding="utf-8")
+    if args.json:
+        print(canonical_json({"out": args.out, "bytes": len(page.encode("utf-8"))}))
+    elif not args.quiet:
+        print(f"wrote {args.out} ({len(page.encode('utf-8'))} bytes)")
+    return 0
+
+
 def cmd_context(args: argparse.Namespace) -> int:
     if not args.symbol and not args.task:
         print("context requires --symbol or --task", file=sys.stderr)
@@ -482,6 +538,38 @@ def cmd_abi_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- servers --------------------------------------------------------------
+def cmd_mcp(args: argparse.Namespace) -> int:
+    db = _open_db(args)
+    try:
+        from .mcp_server import serve as mcp_serve
+
+        return mcp_serve(QueryEngine(db))
+    finally:
+        db.close()
+
+
+def cmd_lsp(args: argparse.Namespace) -> int:
+    db = _open_db(args)
+    try:
+        from .lsp_server import serve as lsp_serve
+
+        return lsp_serve(QueryEngine(db))
+    finally:
+        db.close()
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    _require_db(args.db)
+    db = GraphDB(args.db, check_same_thread=False).open()
+    try:
+        from .http_server import serve as http_serve
+
+        return http_serve(QueryEngine(db), args.host, args.port)
+    finally:
+        db.close()
+
+
 # -- parser ---------------------------------------------------------------
 def _output_parent() -> argparse.ArgumentParser:
     """Options accepted both before and after a subcommand."""
@@ -509,6 +597,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--quiet", action="store_true", help="suppress human output")
     output = _output_parent()
     sub = parser.add_subparsers(dest="command", required=True)
+
+    init = sub.add_parser("init", parents=[output], help="create an empty graph database")
+    init.add_argument("--workspace", help="workspace root recorded in the database")
+    init.add_argument("--force", action="store_true", help="allow changing a non-empty database")
+    init.set_defaults(func=cmd_init)
 
     ingest = sub.add_parser("ingest", parents=[output], help="ingest repositories")
     ingest.add_argument("--repo", action="append", default=[], help="repository root (repeatable)")
@@ -565,6 +658,12 @@ def build_parser() -> argparse.ArgumentParser:
     path.add_argument("target")
     path.set_defaults(func=cmd_path)
 
+    graph = sub.add_parser("graph", parents=[output], help="export a standalone HTML graph")
+    graph.add_argument("--html", action="store_true", help="write the HTML viewer")
+    graph.add_argument("--out", required=True, help="output HTML file")
+    graph.add_argument("--limit", type=int, default=400, help="maximum nodes")
+    graph.set_defaults(func=cmd_graph)
+
     context = sub.add_parser("context", parents=[output], help="token-bounded context pack")
     context_group = context.add_mutually_exclusive_group()
     context_group.add_argument("--symbol", help="seed symbol")
@@ -589,6 +688,18 @@ def build_parser() -> argparse.ArgumentParser:
     abi_diff_parser.add_argument("--baseline", required=True)
     abi_diff_parser.add_argument("--repo", help="limit to one repo")
     abi_diff_parser.set_defaults(func=cmd_abi_diff)
+
+    mcp = sub.add_parser("mcp", parents=[output], help="serve MCP over stdio")
+    mcp.set_defaults(func=cmd_mcp)
+
+    lsp = sub.add_parser("lsp", parents=[output], help="serve an LSP subset over stdio")
+    lsp.set_defaults(func=cmd_lsp)
+
+    serve = sub.add_parser("serve", parents=[output], help="read-only HTTP API and graph viewer")
+    serve.add_argument("--http", action="store_true", help="serve HTTP (default)")
+    serve.add_argument("--host", default="127.0.0.1", help="bind address")
+    serve.add_argument("--port", type=int, default=8765, help="bind port")
+    serve.set_defaults(func=cmd_serve)
 
     return parser
 

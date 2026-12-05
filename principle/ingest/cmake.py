@@ -17,6 +17,22 @@ CXX_EXTS = {".cc", ".cpp", ".cxx", ".c++", ".C"}
 PAIR_FLAGS = {"-o", "-MF", "-MT", "-MQ", "-MJ"}
 DROP_FLAGS = {"-c", "-MD", "-MMD", "-MP", "-M", "-MM", "-fsyntax-only"}
 WRAPPERS = {"ccache", "sccache", "distcc", "icecc"}
+# GCC-only flags the clang driver hard-rejects as "unknown argument" when it
+# parses a GCC-produced compile database. clang has no "ignore unknown
+# argument" escape hatch, so these must be dropped before the AST run. The
+# Linux kernel (and other GCC-built embedded trees) add most of them. Extend
+# as new toolchains/arches surface more.
+GCC_ONLY_FLAGS = (
+    "-fconserve-stack",
+    "-fdiagnostics-show-context",
+    "-fmin-function-alignment",
+    "-fno-allow-store-data-races",
+    "-fno-code-hoisting",
+    "-fzero-init-padding-bits",
+    "-mindirect-branch-register",
+    "-mindirect-branch",
+    "-mpreferred-stack-boundary",
+)
 COMPILER_RE = re.compile(r"^(clang\+\+|clang|g\+\+|gcc|cc|c\+\+)(-[0-9][A-Za-z0-9._-]*)?$")
 
 
@@ -109,6 +125,17 @@ def strip_output_args(args: list[str]) -> list[str]:
             continue
         out.append(arg)
         i += 1
+    return out
+
+
+def strip_gcc_only_flags(args: list[str]) -> list[str]:
+    """Drop GCC-only flags the clang driver hard-rejects as unknown."""
+
+    out: list[str] = []
+    for arg in args:
+        if any(arg == base or arg.startswith(base + "=") for base in GCC_ONLY_FLAGS):
+            continue
+        out.append(arg)
     return out
 
 
@@ -254,7 +281,7 @@ def build_translation_units(
                 TranslationUnit(
                     path=resolved,
                     directory=entry["directory"],
-                    args=strip_output_args(entry["arguments"]),
+                    args=strip_gcc_only_flags(strip_output_args(entry["arguments"])),
                     repo=repo.name,
                 )
             )

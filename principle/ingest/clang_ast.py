@@ -21,11 +21,30 @@ from typing import Any
 from ..db import GraphDB
 from ..discover import LANG_BY_EXT, RepoInfo, attribute_path, make_file_node
 from ..model import Edge, Node, make_edge, make_symbol, stable_id
+from .ast_stream import iter_ast_roots
 from .cmake import TranslationUnit
 
 AST_TIMEOUT = 90
 AST_STDOUT_CAP = 256 * 1024 * 1024
 MAX_JOBS = 4
+
+
+def _ast_tmp_dir() -> Path:
+    """Directory for transient clang AST dumps.
+
+    Kernel AST dumps are ~1 GB each; under ``jobs=4`` that is ~4 GB of transient
+    files at once. The system temp dir is often a small RAM tmpfs, so default to
+    the user cache dir (disk-backed) and allow an override via ``PRINCIPLE_TMPDIR``.
+    """
+
+    override = os.environ.get("PRINCIPLE_TMPDIR")
+    if override:
+        return Path(override)
+    base = os.environ.get("XDG_CACHE_HOME")
+    d = Path(base) if base else (Path.home() / ".cache")
+    d = d / "principle" / "ast"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 FUNCTION_KINDS = {
     "FunctionDecl": "function",
@@ -191,10 +210,8 @@ class _Parser:
         scope_text = "::".join(scope)
         if scope_text:
             qname = f"{repo}:{scope_text}::{name}"
-        elif symbol_kind in TYPE_LIKE:
-            qname = f"{repo}:{name}"
         else:
-            qname = f"{repo}:{scope_text}::{name}"
+            qname = f"{repo}:{name}"
         if internal:
             qname = f"{qname}#{rel}"
         return qname
@@ -350,18 +367,12 @@ class _Parser:
             self._walk_children(node, cur_ctx)
             return
         if kind == "EnumConstantDecl":
-            name = node.get("name") or ""
-            if name:
-                self._add_symbol(
-                    node, "enum_member", name, cur_ctx["scope"], file, line, col, spelling, cur_ctx["in_anon"]
-                )
-            self._walk_children(node, cur_ctx)
+            # Pruned (variant D): enum constants are per-TU noise (~4k/TU on the
+            # kernel) and carry no dependency signal.
             return
         if kind == "FieldDecl":
-            name = node.get("name") or ""
-            if name:
-                self._add_symbol(node, "field", name, cur_ctx["scope"], file, line, col, spelling, cur_ctx["in_anon"])
-            self._walk_children(node, cur_ctx)
+            # Pruned (variant D): struct/class fields are per-TU noise (~7k/TU
+            # on the kernel); record layout is already captured by abi.py.
             return
         if kind == "VarDecl":
             self._walk_var(node, cur_ctx, file, line, col, spelling)
@@ -430,6 +441,10 @@ class _Parser:
     ) -> None:
         name = node.get("name") or ""
         symbol_kind = self._record_symbol_kind(node)
+        if not self._is_definition(node, symbol_kind):
+            # Pruned (variant D): forward declarations carry no members and add
+            # noise; keep only complete record definitions.
+            return
         child_ctx = dict(ctx)
         if name:
             self._add_symbol(node, symbol_kind, name, ctx["scope"], file, line, col, spelling, ctx["in_anon"])
@@ -634,9 +649,21 @@ class _Parser:
             self.walk(child, ctx)
 
 
-def _run_ast(unit: TranslationUnit, log_dir: Path) -> tuple[dict | None, str]:
+def _run_ast(unit: TranslationUnit, log_dir: Path) -> tuple[str | None, str]:
+    """Run clang ``-ast-dump=json`` to a temp file; return ``(temp_path, error)``.
+
+    The caller streams the file and is responsible for unlinking it.
+    """
+
     argv = unit.clang_argv("-fsyntax-only", "-Xclang", "-ast-dump=json", "-Wno-everything")
-    handle_fd, temp_name = tempfile.mkstemp(prefix="principle-ast-", suffix=".json")
+    handle_fd, temp_name = tempfile.mkstemp(prefix="principle-ast-", suffix=".json", dir=_ast_tmp_dir())
+
+    def _cleanup() -> None:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+
     try:
         with os.fdopen(handle_fd, "wb") as handle:
             try:
@@ -649,30 +676,21 @@ def _run_ast(unit: TranslationUnit, log_dir: Path) -> tuple[dict | None, str]:
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:
+                _cleanup()
                 return None, str(exc)
         size = os.path.getsize(temp_name)
-        if size > AST_STDOUT_CAP:
-            return None, "stdout cap exceeded"
         if size == 0:
+            _cleanup()
             if proc.returncode != 0:
                 _write_log(log_dir, unit, proc.stderr)
                 return None, f"clang exited {proc.returncode}"
             return None, "empty ast output"
-        with open(temp_name, "rb") as reader:
-            raw = reader.read(AST_STDOUT_CAP + 1)
-        try:
-            data = json.loads(raw.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError as exc:
-            _write_log(log_dir, unit, proc.stderr)
-            return None, f"bad json: {exc}"
         if proc.returncode != 0:
             _write_log(log_dir, unit, proc.stderr)
-        return data, ""
-    finally:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
+        return temp_name, ""
+    except BaseException:
+        _cleanup()
+        raise
 
 
 def _write_log(log_dir: Path, unit: TranslationUnit, stderr: bytes) -> None:
@@ -687,14 +705,26 @@ def _write_log(log_dir: Path, unit: TranslationUnit, stderr: bytes) -> None:
 def _process_unit(
     unit: TranslationUnit, repos: list[RepoInfo], log_dir: Path, abi: bool = False
 ) -> _UnitResult:
-    data, error = _run_ast(unit, log_dir)
-    if data is None:
+    temp_name, error = _run_ast(unit, log_dir)
+    if temp_name is None:
         return _UnitResult(path=unit.path, ok=False, error=error)
     parser = _Parser(unit, repos)
+    ctx = {"file": unit.path, "scope": [], "in_anon": False, "fn": None, "fn_name": None}
     try:
-        result = parser.parse(data)
+        with open(temp_name, "rb") as handle:
+            for element in iter_ast_roots(handle):
+                parser.walk(element, ctx)
+        result = parser.result
     except RecursionError as exc:  # pragma: no cover - defensive
         return _UnitResult(path=unit.path, ok=False, error=f"recursion: {exc}")
+    except ValueError as exc:
+        _write_log(log_dir, unit, str(exc).encode("utf-8", errors="replace"))
+        return _UnitResult(path=unit.path, ok=False, error=f"bad json: {exc}")
+    finally:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
     if abi:
         try:
             from .abi import record_layouts

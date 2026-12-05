@@ -13,9 +13,9 @@ class ClangIngestTest(FixtureIngestCase):
     def test_cross_repo_calls_edge(self) -> None:
         db = self.open_db()
         try:
-            main_nodes = db.get_nodes_by_qname("app:::main")
+            main_nodes = db.get_nodes_by_qname("app:main")
             self.assertEqual(len(main_nodes), 1)
-            core_add = db.get_nodes_by_qname("core:::core_add")
+            core_add = db.get_nodes_by_qname("core:core_add")
             self.assertEqual(len(core_add), 1)
             edges = [e for e in db.edges_from(main_nodes[0].id, ["CALLS"]) if e.dst == core_add[0].id]
             self.assertTrue(edges, "app main must call core_add across repos")
@@ -27,7 +27,7 @@ class ClangIngestTest(FixtureIngestCase):
     def test_definition_resolves_to_core_source(self) -> None:
         db = self.open_db()
         try:
-            node = db.get_nodes_by_qname("core:::core_add")[0]
+            node = db.get_nodes_by_qname("core:core_add")[0]
             defines = db.edges_to(node.id, ["DEFINES"])
             self.assertEqual(len(defines), 1)
             source = db.get_node(defines[0].src)
@@ -46,9 +46,9 @@ class ClangIngestTest(FixtureIngestCase):
             self.assertEqual(
                 qnames,
                 [
-                    "core:::helper#src/core.cpp",
-                    "core:::helper#src/helper_a.cpp",
-                    "core:::helper#src/helper_b.cpp",
+                    "core:helper#src/core.cpp",
+                    "core:helper#src/helper_a.cpp",
+                    "core:helper#src/helper_b.cpp",
                 ],
             )
             self.assertEqual(len({n.id for n in helpers}), 3)
@@ -60,7 +60,7 @@ class ClangIngestTest(FixtureIngestCase):
     def test_macro_expansion_location(self) -> None:
         db = self.open_db()
         try:
-            node = db.get_nodes_by_qname("core:::config_get_a")[0]
+            node = db.get_nodes_by_qname("core:config_get_a")[0]
             self.assertEqual(node.file, "include/core/ops.h")
             self.assertEqual(node.line, 9)
             spelling = node.attrs.get("spelling_loc")
@@ -73,10 +73,10 @@ class ClangIngestTest(FixtureIngestCase):
     def test_merge_prefers_definition(self) -> None:
         attrs = {"symbol_kind": "function", "linkage": "external"}
         declaration = make_symbol(
-            "core", "core:::f", "f", "src/f.cpp", attrs={**attrs, "is_definition": False}
+            "core", "core:f", "f", "src/f.cpp", attrs={**attrs, "is_definition": False}
         )
         definition = make_symbol(
-            "core", "core:::f", "f", "src/f.cpp", attrs={**attrs, "is_definition": True}
+            "core", "core:f", "f", "src/f.cpp", attrs={**attrs, "is_definition": True}
         )
         nodes = {declaration.id: declaration}
         _merge_node(nodes, definition)

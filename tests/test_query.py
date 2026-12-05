@@ -31,8 +31,8 @@ class QueryTest(FixtureIngestCase):
         try:
             rows = engine.references("core_add")
             qnames = {row["node"]["qname"] for row in rows if row["node"]}
-            self.assertIn("app:::main", qnames)
-            edges = [row["edge"] for row in rows if row["node"] and row["node"]["qname"] == "app:::main"]
+            self.assertIn("app:main", qnames)
+            edges = [row["edge"] for row in rows if row["node"] and row["node"]["qname"] == "app:main"]
             self.assertTrue(edges)
             self.assertEqual(edges[0]["file"], "src/main.cpp")
             self.assertEqual(edges[0]["line"], 6)
@@ -43,9 +43,9 @@ class QueryTest(FixtureIngestCase):
         db, engine = self.engine()
         try:
             callers = {row["node"]["qname"] for row in engine.callers("core_scale") if row["node"]}
-            self.assertEqual(callers, {"core:::core_add"})
+            self.assertEqual(callers, {"core:core_add"})
             callees = {row["node"]["qname"] for row in engine.callees("core_add") if row["node"]}
-            self.assertIn("core:::core_scale", callees)
+            self.assertIn("core:core_scale", callees)
         finally:
             db.close()
 
@@ -54,12 +54,12 @@ class QueryTest(FixtureIngestCase):
         try:
             payload = engine.impact("core_scale", depth=2)
             distances = {(item["node"]["qname"], item["distance"]) for item in payload["results"]}
-            self.assertIn(("core:::core_add", 1), distances)
-            self.assertIn(("app:::main", 2), distances)
+            self.assertIn(("core:core_add", 1), distances)
+            self.assertIn(("app:main", 2), distances)
             self.assertEqual(payload["total"], len(payload["results"]))
             ordered = [item["distance"] for item in payload["results"]]
             self.assertEqual(ordered, sorted(ordered))
-            via = [item for item in payload["results"] if item["node"]["qname"] == "core:::core_add"][0]
+            via = [item for item in payload["results"] if item["node"]["qname"] == "core:core_add"][0]
             self.assertIn(via["via"]["kind"], {"CALLS", "REFERENCES"})
         finally:
             db.close()
@@ -123,13 +123,13 @@ class QueryTest(FixtureIngestCase):
     def test_path_between_repos(self) -> None:
         db, engine = self.engine()
         try:
-            payload = engine.path("app:::main", "core:::core_scale")
+            payload = engine.path("app:main", "core:core_scale")
             self.assertTrue(payload["found"])
             qnames = [node["qname"] for node in payload["nodes"]]
-            self.assertEqual(qnames[0], "app:::main")
-            self.assertEqual(qnames[-1], "core:::core_scale")
+            self.assertEqual(qnames[0], "app:main")
+            self.assertEqual(qnames[-1], "core:core_scale")
             self.assertGreaterEqual(len(payload["edges"]), 2)
-            missing = engine.path("app:::main", "definitely_absent")
+            missing = engine.path("app:main", "definitely_absent")
             self.assertFalse(missing["found"])
         finally:
             db.close()
@@ -174,7 +174,7 @@ class QueryTest(FixtureIngestCase):
         self.assertEqual(run("deps", "missing_package").returncode, 1)
         self.assertEqual(run("context").returncode, 2)
         self.assertEqual(run("context", "--symbol", "core_add", "--budget", "200").returncode, 0)
-        payload = json.loads(run("path", "app:::main", "core:::core_scale").stdout)
+        payload = json.loads(run("path", "app:main", "core:core_scale").stdout)
         self.assertTrue(payload["found"])
         absent = str(Path(self.db_path).parent / "absent.db")
         proc = subprocess.run(

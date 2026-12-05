@@ -6,7 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from principle.ingest.cmake import TranslationUnit, normalize_entry, resolve_compiler_args
+from principle.ingest.cmake import (
+    TranslationUnit,
+    normalize_entry,
+    resolve_compiler_args,
+    strip_gcc_only_flags,
+)
 
 
 class CompilerWrapperTest(unittest.TestCase):
@@ -53,6 +58,41 @@ class CompilerWrapperTest(unittest.TestCase):
             self.assertIsNotNone(normalised)
             self.assertEqual(normalised["arguments"][0], "clang++")
             self.assertNotIn("ccache", normalised["arguments"])
+
+    def test_strip_gcc_only_flags_for_clang_ast(self) -> None:
+        args = [
+            "clang",
+            "-c",
+            "-O2",
+            "-D__KERNEL__",
+            "-I./include",
+            "-mpreferred-stack-boundary=3",
+            "-mindirect-branch=thunk-extern",
+            "-mindirect-branch-register",
+            "-fno-allow-store-data-races",
+            "-fzero-init-padding-bits=all",
+            "-fdiagnostics-show-context=2",
+            "-fmin-function-alignment=16",
+            "-fconserve-stack",
+            "-fno-code-hoisting",
+            "core.c",
+        ]
+        stripped = strip_gcc_only_flags(args)
+        for flag in (
+            "-mpreferred-stack-boundary=3",
+            "-mindirect-branch=thunk-extern",
+            "-mindirect-branch-register",
+            "-fno-allow-store-data-races",
+            "-fzero-init-padding-bits=all",
+            "-fdiagnostics-show-context=2",
+            "-fmin-function-alignment=16",
+            "-fconserve-stack",
+            "-fno-code-hoisting",
+        ):
+            self.assertNotIn(flag, stripped)
+        self.assertIn("-D__KERNEL__", stripped)
+        self.assertIn("-I./include", stripped)
+        self.assertIn("core.c", stripped)
 
 
 if __name__ == "__main__":

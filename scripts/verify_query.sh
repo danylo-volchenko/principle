@@ -51,8 +51,8 @@ fi
 say "== impact =="
 IMPACT="$(python3 -m principle --db "$DB" --json impact core_scale --depth 2)"
 IMPACT_LINES="$(python3 -c "import json,sys;d=json.loads(sys.argv[1]);print('\n'.join('%s %s'%(r['distance'],r['node']['qname']) for r in d['results']))" "$IMPACT")"
-if printf '%s' "$IMPACT_LINES" | grep -q '^1 core:::core_add$' \
-   && printf '%s' "$IMPACT_LINES" | grep -q '^2 app:::main$'; then
+if printf '%s' "$IMPACT_LINES" | grep -q '^1 core:core_add$' \
+   && printf '%s' "$IMPACT_LINES" | grep -q '^2 app:main$'; then
   say "impact: PASS"
 else
   say "impact: FAIL"

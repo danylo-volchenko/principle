@@ -66,8 +66,8 @@ else
 fi
 
 say "== evidence =="
-CALLS="$(sqlite3 "$DB_A" "SELECT e.file||':'||e.line||' '||s.qname||' -> '||d.qname FROM edges e JOIN nodes s ON s.id=e.src JOIN nodes d ON d.id=e.dst WHERE e.kind='CALLS' AND s.qname='app:::main' AND d.qname='core:::core_add';")"
-DEFINES="$(sqlite3 "$DB_A" "SELECT e.file||':'||e.line||' '||d.qname FROM edges e JOIN nodes d ON d.id=e.dst WHERE e.kind='DEFINES' AND d.qname='core:::core_add';")"
+CALLS="$(sqlite3 "$DB_A" "SELECT e.file||':'||e.line||' '||s.qname||' -> '||d.qname FROM edges e JOIN nodes s ON s.id=e.src JOIN nodes d ON d.id=e.dst WHERE e.kind='CALLS' AND s.qname='app:main' AND d.qname='core:core_add';")"
+DEFINES="$(sqlite3 "$DB_A" "SELECT e.file||':'||e.line||' '||d.qname FROM edges e JOIN nodes d ON d.id=e.dst WHERE e.kind='DEFINES' AND d.qname='core:core_add';")"
 say "CALLS   $CALLS"
 say "DEFINES $DEFINES"
 if [ -n "$CALLS" ] && [ -n "$DEFINES" ]; then
